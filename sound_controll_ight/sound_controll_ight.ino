@@ -510,11 +510,11 @@ void drawBar(int idx, int16_t value) {
 
   if (idx % 2) {
     for (int i = 0; i < MATRIX_HEIGHT - value; i++) {
-      strip.setPixelColor(idx * MATRIX_HEIGHT + i, 0);
+      strip.setPixelColor(matrixIndex(idx, MATRIX_HEIGHT - 1 - i), 0);
     }
   } else {
     for (int i = value; i < MATRIX_HEIGHT; i++) {
-      strip.setPixelColor(idx * MATRIX_HEIGHT + i, 0);
+      strip.setPixelColor(matrixIndex(idx, MATRIX_HEIGHT - 1 - i), 0);
     }
   }
 }
