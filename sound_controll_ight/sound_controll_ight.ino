@@ -3,6 +3,7 @@
 #include <Adafruit_ST7735.h>
 #include <SPI.h>
 #include <Adafruit_NeoPixel.h>
+#include <arduinoFFT.h>
 #include <math.h>
 
 // TFT 引脚定义
@@ -37,11 +38,18 @@
 #define MIC_SAMPLE_COUNT 128
 #define VOCAL_BAND_COUNT 8
 #define MIC_NOISE_FLOOR 22
+#define MIC_SAMPLING_FREQUENCY 4000
 #define LIGHT_UPDATE_MS 10
 #define VOCAL_UPDATE_MS 45
+#define MIC_LOG_MS 100
 
 Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_SDA, TFT_SCL, TFT_RST);
 Adafruit_NeoPixel strip(LED_COUNT, LED_PIN, NEO_GRB + NEO_KHZ800);
+double vReal[MIC_SAMPLE_COUNT];
+double vImag[MIC_SAMPLE_COUNT];
+ArduinoFFT<double> FFT = ArduinoFFT<double>(vReal, vImag, MIC_SAMPLE_COUNT, MIC_SAMPLING_FREQUENCY);
+const uint8_t spectrumBandStarts[VOCAL_BAND_COUNT] = {2, 3, 5, 8, 12, 18, 27, 40};
+const uint8_t spectrumBandEnds[VOCAL_BAND_COUNT] = {2, 4, 7, 11, 17, 26, 39, 63};
 
 // 编码器变量
 int16_t Num = 0;
@@ -87,11 +95,14 @@ unsigned long lastLightUpdate = 0;
 
 // 拾音相关变量
 uint8_t vocalColumns[MATRIX_WIDTH] = {0};
-float vocalPeaks[MATRIX_WIDTH] = {0};
+int16_t vocalVolume[MATRIX_WIDTH] = {0};
 float micDcEstimate = ADC_MAX_VALUE / 2.0f;
 float soundLevelFiltered = 0.0f;
 int micAmplitude = 0;
+float peakFrequencyHz = 0.0f;
 unsigned long lastVocalUpdate = 0;
+unsigned long lastMicLogTime = 0;
+unsigned long lastFallTime = 0;
 bool vocalScreenDrawn = false;
 
 // 显示更新标志
@@ -133,6 +144,7 @@ void setup() {
   drawMenu();
 
   Serial.println("Smart Light System started");
+  Serial.println("Mic spectrum log -> USB Serial");
 }
 
 void loop() {
@@ -209,9 +221,9 @@ void handleMenuLogic() {
       }
     } else {
       handleAutoMode();
-      if (needUpdate || brightnessLevels[brightnessIndex] != lastBrightnessShown || colorIndex != lastColorShown) {
+      if (needUpdate || appliedBrightness != lastBrightnessShown || colorIndex != lastColorShown) {
         drawAutoMode();
-        lastBrightnessShown = brightnessLevels[brightnessIndex];
+        lastBrightnessShown = appliedBrightness;
         lastColorShown = colorIndex;
         needUpdate = false;
       }
@@ -351,105 +363,121 @@ int getAmbientBrightness() {
 void handleAutoMode() {
   int ambientBrightness = getAmbientBrightness();
   appliedBrightness = ambientBrightness;
-
-  if (ambientBrightness < 90) {
-    brightnessIndex = 0;
-  } else if (ambientBrightness < 170) {
-    brightnessIndex = 1;
-  } else {
-    brightnessIndex = 2;
-  }
-
   applyStaticColor();
 }
 
 void handleVocalMode() {
+  bool dropStep = false;
+  if (millis() - lastFallTime > 70) {
+    dropStep = true;
+    lastFallTime = millis();
+  }
+
   if (millis() - lastVocalUpdate < VOCAL_UPDATE_MS) {
+    if (dropStep) {
+      applySpectrumDecay();
+      drawVocalMatrix();
+      drawVocalStats();
+    }
     return;
   }
 
-  float samples[MIC_SAMPLE_COUNT];
-  int sampleMin = ADC_MAX_VALUE;
-  int sampleMax = 0;
-
-  for (int i = 0; i < MIC_SAMPLE_COUNT; i++) {
-    int sample = analogRead(MIC_PIN);
-    micDcEstimate = micDcEstimate * 0.995f + sample * 0.005f;
-
-    int centered = abs(sample - (int)micDcEstimate);
-    samples[i] = (float)(sample - micDcEstimate);
-    if (centered < sampleMin) {
-      sampleMin = centered;
-    }
-    if (centered > sampleMax) {
-      sampleMax = centered;
-    }
-  }
-
-  micAmplitude = sampleMax - sampleMin;
-  int gatedAmplitude = micAmplitude - MIC_NOISE_FLOOR;
-  if (gatedAmplitude < 0) {
-    gatedAmplitude = 0;
-  }
-
-  soundLevelFiltered = soundLevelFiltered * 0.72f + gatedAmplitude * 0.28f;
-  updateSpectrumColumns(samples);
+  captureMicrophoneSamples();
+  runMicrophoneFFT();
 
   appliedBrightness = getAmbientBrightness();
   drawVocalMatrix();
   drawVocalStats();
 
-  Serial.print("MIC amp: ");
-  Serial.print(micAmplitude);
-  Serial.print(" | level: ");
-  Serial.print((int)soundLevelFiltered);
-  Serial.print(" | light: ");
-  Serial.println(appliedBrightness);
+  if (millis() - lastMicLogTime >= MIC_LOG_MS) {
+    Serial.print("MIC amp:");
+    Serial.print(micAmplitude);
+    Serial.print(" level:");
+    Serial.print((int)soundLevelFiltered);
+    Serial.print(" peakHz:");
+    Serial.print((int)peakFrequencyHz);
+    Serial.print(" bands:");
+    for (int i = 0; i < VOCAL_BAND_COUNT; i++) {
+      Serial.print(vocalColumns[i]);
+      if (i < VOCAL_BAND_COUNT - 1) {
+        Serial.print(',');
+      }
+    }
+    Serial.println();
+    lastMicLogTime = millis();
+  }
 
   lastVocalUpdate = millis();
 }
 
-void updateSpectrumColumns(float samples[]) {
-  const float pi2 = 6.2831853f;
-  const uint8_t bandStarts[VOCAL_BAND_COUNT] = {1, 2, 3, 5, 8, 12, 18, 26};
-  const uint8_t bandEnds[VOCAL_BAND_COUNT]   = {1, 2, 4, 7, 11, 17, 25, 40};
-  float bins[41] = {0};
+void applySpectrumDecay() {
+  for (int i = 0; i < VOCAL_BAND_COUNT; i++) {
+    if (vocalVolume[i] > 0) {
+      vocalVolume[i] -= 1;
+    }
+    vocalColumns[i] = constrain(vocalVolume[i], 0, MATRIX_HEIGHT);
+  }
+}
 
-  for (int bin = 1; bin <= 40; bin++) {
-    float real = 0.0f;
-    float imag = 0.0f;
+void captureMicrophoneSamples() {
+  const unsigned long samplingPeriodUs = 1000000UL / MIC_SAMPLING_FREQUENCY;
+  unsigned long sampleStart = micros();
+  int maxCentered = 0;
 
-    for (int n = 0; n < MIC_SAMPLE_COUNT; n++) {
-      float window = 0.54f - 0.46f * cosf(pi2 * n / (MIC_SAMPLE_COUNT - 1));
-      float angle = pi2 * bin * n / MIC_SAMPLE_COUNT;
-      float sample = samples[n] * window;
-      real += sample * cosf(angle);
-      imag -= sample * sinf(angle);
+  for (int i = 0; i < MIC_SAMPLE_COUNT; i++) {
+    while (micros() - sampleStart < samplingPeriodUs) {
+    }
+    sampleStart += samplingPeriodUs;
+
+    int sample = analogRead(MIC_PIN);
+    micDcEstimate = micDcEstimate * 0.999f + sample * 0.001f;
+
+    int centered = sample - (int)micDcEstimate;
+    int magnitude = abs(centered);
+    if (magnitude < MIC_NOISE_FLOOR) {
+      centered = 0;
+      magnitude = 0;
     }
 
-    bins[bin] = sqrtf(real * real + imag * imag) / MIC_SAMPLE_COUNT;
+    if (magnitude > maxCentered) {
+      maxCentered = magnitude;
+    }
+
+    vReal[i] = centered;
+    vImag[i] = 0.0;
   }
 
+  micAmplitude = maxCentered;
+  soundLevelFiltered = soundLevelFiltered * 0.65f + maxCentered * 0.35f;
+}
+
+void runMicrophoneFFT() {
+  FFT.dcRemoval();
+  FFT.windowing(FFTWindow::Hamming, FFTDirection::Forward);
+  FFT.compute(FFTDirection::Forward);
+  FFT.complexToMagnitude();
+
+  peakFrequencyHz = FFT.majorPeak();
+
   for (int band = 0; band < VOCAL_BAND_COUNT; band++) {
-    float bandEnergy = 0.0f;
-    int bandWidth = bandEnds[band] - bandStarts[band] + 1;
+    double bandEnergy = 0.0;
+    int count = 0;
 
-    for (int bin = bandStarts[band]; bin <= bandEnds[band]; bin++) {
-      bandEnergy += bins[bin];
+    for (int bin = spectrumBandStarts[band]; bin <= spectrumBandEnds[band]; bin++) {
+      bandEnergy += vReal[bin];
+      count++;
     }
 
-    bandEnergy /= bandWidth;
-    bandEnergy *= (1.0f + band * 0.12f);
-
-    int height = map((int)bandEnergy, 0, 140, 0, MATRIX_HEIGHT);
-    height = constrain(height, 0, MATRIX_HEIGHT);
-
-    vocalColumns[band] = (uint8_t)(vocalColumns[band] * 0.30f + height * 0.70f);
-    if (height > vocalPeaks[band]) {
-      vocalPeaks[band] = height;
-    } else {
-      vocalPeaks[band] *= 0.88f;
+    if (count > 0) {
+      bandEnergy /= count;
     }
+
+    int height = constrain((int)round(bandEnergy / 200.0), 0, MATRIX_HEIGHT);
+
+    if (vocalVolume[band] < height) {
+      vocalVolume[band] = height;
+    }
+    vocalColumns[band] = constrain(vocalVolume[band], 0, MATRIX_HEIGHT);
   }
 }
 
@@ -462,39 +490,46 @@ void applyStaticColor() {
 
 void drawVocalMatrix() {
   strip.setBrightness(appliedBrightness);
+  fillRainbowMatrix();
 
   for (int x = 0; x < MATRIX_WIDTH; x++) {
-    for (int y = 0; y < MATRIX_HEIGHT; y++) {
-      bool on = y < vocalColumns[x];
-      bool peakOn = ((MATRIX_HEIGHT - 1 - y) == constrain((int)roundf(vocalPeaks[x]), 0, MATRIX_HEIGHT - 1));
-      uint32_t pixelColor = 0;
-
-      if (on) {
-        int level = MATRIX_HEIGHT - y;
-        pixelColor = getLevelColor(level);
-      }
-      if (peakOn && vocalColumns[x] > 0) {
-        pixelColor = strip.Color(255, 255, 255);
-      }
-
-      strip.setPixelColor(matrixIndex(x, y), pixelColor);
-    }
+    drawBar(x, vocalColumns[x]);
   }
 
   strip.show();
 }
 
-uint32_t getLevelColor(int level) {
-  if (level >= 7) {
-    return strip.Color(255, 30, 0);
+void fillRainbowMatrix() {
+  for (int i = 0; i < LED_COUNT; i++) {
+    strip.setPixelColor(i, wheel((uint8_t)(i * 4)));
   }
-  if (level >= 5) {
-    return strip.Color(255, 110, 0);
+}
+
+void drawBar(int idx, int16_t value) {
+  value = constrain(value, 0, MATRIX_HEIGHT);
+
+  if (idx % 2) {
+    for (int i = 0; i < MATRIX_HEIGHT - value; i++) {
+      strip.setPixelColor(idx * MATRIX_HEIGHT + i, 0);
+    }
+  } else {
+    for (int i = value; i < MATRIX_HEIGHT; i++) {
+      strip.setPixelColor(idx * MATRIX_HEIGHT + i, 0);
+    }
   }
-  if (level >= 3) {
-    return strip.Color(180, 255, 0);
+}
+
+uint32_t wheel(uint8_t pos) {
+  pos = 255 - pos;
+  if (pos < 85) {
+    return strip.Color(255 - pos * 3, 0, pos * 3);
   }
-  return strip.Color(0, 180, 255);
+  if (pos < 170) {
+    pos -= 85;
+    return strip.Color(0, pos * 3, 255 - pos * 3);
+  }
+  pos -= 170;
+  return strip.Color(pos * 3, 255 - pos * 3, 0);
 }
 
 uint16_t matrixIndex(uint8_t x, uint8_t y) {
