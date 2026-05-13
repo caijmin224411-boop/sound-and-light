@@ -1,0 +1,223 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="860" viewBox="0 0 1280 860">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#123d5c"/>
+      <stop offset="0.55" stop-color="#092743"/>
+      <stop offset="1" stop-color="#07182c"/>
+    </linearGradient>
+    <linearGradient id="chip" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d78aa"/>
+      <stop offset="1" stop-color="#0a3156"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="9" flood-color="#020812" flood-opacity="0.55"/>
+    </filter>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="strokeWidth">
+      <path d="M2,2 L10,6 L2,10 Z" fill="#51b6ff"/>
+    </marker>
+    <pattern id="grid" width="42" height="42" patternUnits="userSpaceOnUse">
+      <path d="M42 0H0V42" fill="none" stroke="#2a5d82" stroke-width="1" opacity="0.35"/>
+    </pattern>
+    <style>
+      .title { font-family: "Microsoft YaHei", "Arial", sans-serif; font-size: 30px; font-weight: 700; fill: #ffffff; }
+      .label { font-family: "Microsoft YaHei", "Arial", sans-serif; font-size: 22px; font-weight: 700; fill: #ffffff; }
+      .small { font-family: "Microsoft YaHei", "Arial", sans-serif; font-size: 15px; fill: #d9efff; }
+      .tiny { font-family: "Microsoft YaHei", "Arial", sans-serif; font-size: 12px; fill: #cde8ff; }
+      .pin { font-family: "Consolas", "Arial", sans-serif; font-size: 13px; fill: #8fd1ff; }
+      .module { fill: #0f3557; stroke: #55bfff; stroke-width: 2; rx: 14; filter: url(#shadow); }
+      .module-soft { fill: #0d2b4b; stroke: #2f8fca; stroke-width: 1.5; rx: 12; }
+      .arrow { fill: none; stroke: #51b6ff; stroke-width: 5; marker-end: url(#arrow); }
+      .arrow-thin { fill: none; stroke: #51b6ff; stroke-width: 3; marker-end: url(#arrow); opacity: 0.95; }
+      .dash { fill: none; stroke: #5fd3ff; stroke-width: 2.5; stroke-dasharray: 8 7; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="1280" height="860" fill="url(#bg)"/>
+  <rect width="1280" height="860" fill="url(#grid)" opacity="0.75"/>
+
+  <g opacity="0.42">
+    <path d="M36 718C154 636 233 642 347 548C489 431 581 451 715 330C847 211 962 203 1217 110" stroke="#2c82b5" fill="none"/>
+    <path d="M42 118C152 181 232 171 345 248C449 319 508 420 646 498C786 578 905 618 1210 688" stroke="#2c82b5" fill="none"/>
+    <circle cx="175" cy="190" r="4" fill="#55bfff"/>
+    <circle cx="612" cy="452" r="4" fill="#55bfff"/>
+    <circle cx="927" cy="205" r="4" fill="#55bfff"/>
+    <circle cx="1116" cy="645" r="4" fill="#55bfff"/>
+  </g>
+
+  <text x="640" y="58" text-anchor="middle" class="title">智律光影系统总体设计框图</text>
+  <text x="640" y="86" text-anchor="middle" class="small">ESP32 + ST7735 TFT + WS2812B 8×8 LED Matrix + Light Sensor + MAX4466 Microphone</text>
+
+  <!-- Central ESP32 controller -->
+  <g transform="translate(498 210)">
+    <rect x="0" y="0" width="284" height="220" rx="20" fill="url(#chip)" stroke="#9fe4ff" stroke-width="3" filter="url(#shadow)"/>
+    <rect x="86" y="58" width="112" height="92" rx="10" fill="#061c33" stroke="#c6edff" stroke-width="2"/>
+    <text x="142" y="96" text-anchor="middle" class="label">ESP32</text>
+    <text x="142" y="122" text-anchor="middle" class="small">Main Control</text>
+    <text x="142" y="146" text-anchor="middle" class="pin">240MHz Dual Core</text>
+    <g stroke="#d8f5ff" stroke-width="3">
+      <path d="M24 18h32M24 42h32M24 66h32M24 90h32M24 114h32M24 138h32M24 162h32M24 186h32"/>
+      <path d="M228 18h32M228 42h32M228 66h32M228 90h32M228 114h32M228 138h32M228 162h32M228 186h32"/>
+    </g>
+    <text x="142" y="198" text-anchor="middle" class="small">State Machine / ADC / FFT / Bluetooth</text>
+  </g>
+
+  <!-- Input modules -->
+  <g transform="translate(76 155)">
+    <rect class="module" width="230" height="120"/>
+    <circle cx="58" cy="60" r="31" fill="#f3d46b" stroke="#fff6bb" stroke-width="4"/>
+    <path d="M58 19V2M58 118v-17M17 60H0M116 60H99M28 30L15 17M88 90l13 13M28 90L15 103M88 30l13-13" stroke="#ffe887" stroke-width="5"/>
+    <text x="138" y="47" class="label">光敏传感器</text>
+    <text x="138" y="76" class="pin">GPIO2 / ADC</text>
+    <text x="138" y="98" class="small">lightFiltered</text>
+  </g>
+
+  <g transform="translate(78 334)">
+    <rect class="module" width="230" height="128"/>
+    <circle cx="65" cy="63" r="38" fill="#1c2c44" stroke="#d9e7f2" stroke-width="3"/>
+    <circle cx="65" cy="63" r="18" fill="#0b1524" stroke="#7aa6c9" stroke-width="3"/>
+    <rect x="125" y="34" width="66" height="58" rx="8" fill="#0b2039" stroke="#8fd1ff" stroke-width="2"/>
+    <text x="158" y="68" text-anchor="middle" class="small">MAX4466</text>
+    <text x="120" y="23" class="label">麦克风</text>
+    <text x="120" y="112" class="pin">GPIO34 / ADC</text>
+  </g>
+
+  <g transform="translate(84 548)">
+    <rect class="module" width="230" height="120"/>
+    <circle cx="61" cy="60" r="36" fill="#1a4164" stroke="#9fe4ff" stroke-width="3"/>
+    <circle cx="61" cy="60" r="10" fill="#0d2038" stroke="#c7efff" stroke-width="3"/>
+    <text x="132" y="42" class="label">旋转编码器</text>
+    <text x="132" y="70" class="pin">CLK GPIO22</text>
+    <text x="132" y="94" class="pin">DT GPIO21</text>
+  </g>
+
+  <g transform="translate(970 548)">
+    <rect class="module" width="230" height="120"/>
+    <rect x="32" y="39" width="48" height="42" rx="8" fill="#1b3c5e" stroke="#a5e5ff" stroke-width="3"/>
+    <circle cx="56" cy="60" r="12" fill="#d9f5ff"/>
+    <text x="102" y="42" class="label">三按键</text>
+    <text x="102" y="70" class="pin">K1 GPIO4</text>
+    <text x="102" y="92" class="pin">K2 17 / K3 18</text>
+  </g>
+
+  <!-- Output modules -->
+  <g transform="translate(962 154)">
+    <rect class="module" width="238" height="130"/>
+    <rect x="31" y="28" width="74" height="74" fill="#0d2038" stroke="#d7f1ff" stroke-width="3"/>
+    <g fill="#56c8ff">
+      <rect x="42" y="39" width="15" height="15"/><rect x="64" y="39" width="15" height="15"/><rect x="86" y="39" width="15" height="15"/>
+      <rect x="42" y="61" width="15" height="15"/><rect x="64" y="61" width="15" height="15"/><rect x="86" y="61" width="15" height="15"/>
+      <rect x="42" y="83" width="15" height="15"/><rect x="64" y="83" width="15" height="15"/><rect x="86" y="83" width="15" height="15"/>
+    </g>
+    <text x="124" y="48" class="label">8×8 LED矩阵</text>
+    <text x="124" y="78" class="pin">WS2812B GPIO16</text>
+    <text x="124" y="104" class="small">NeoPixel / RGB</text>
+  </g>
+
+  <g transform="translate(964 330)">
+    <rect class="module" width="236" height="125"/>
+    <rect x="28" y="27" width="82" height="60" rx="6" fill="#121d2e" stroke="#bdeeff" stroke-width="3"/>
+    <rect x="35" y="35" width="68" height="46" fill="#0e5487"/>
+    <text x="128" y="43" class="label">ST7735 TFT</text>
+    <text x="128" y="72" class="pin">CS14 DC27 RST26</text>
+    <text x="128" y="96" class="pin">SDA25 SCL33</text>
+  </g>
+
+  <g transform="translate(966 708)">
+    <rect class="module-soft" width="108" height="70"/>
+    <path d="M27 48h18l24 16V6L45 22H27z" fill="#ffcd6b" stroke="#fff0bd" stroke-width="2"/>
+    <text x="54" y="18" text-anchor="middle" class="small">蜂鸣器</text>
+    <text x="54" y="64" text-anchor="middle" class="pin">GPIO5</text>
+  </g>
+
+  <g transform="translate(1092 708)">
+    <rect class="module-soft" width="108" height="70"/>
+    <circle cx="54" cy="38" r="23" fill="#61d4ff" stroke="#d9f8ff" stroke-width="3"/>
+    <text x="54" y="18" text-anchor="middle" class="small">呼吸灯</text>
+    <text x="54" y="64" text-anchor="middle" class="pin">GPIO15</text>
+  </g>
+
+  <!-- Communication modules -->
+  <g transform="translate(508 604)">
+    <rect class="module" width="264" height="128"/>
+    <text x="132" y="35" text-anchor="middle" class="label">AI命令桥接</text>
+    <text x="132" y="62" text-anchor="middle" class="small">USB Serial / Bluetooth SPP</text>
+    <text x="132" y="88" text-anchor="middle" class="pin">handleAICommand()</text>
+    <text x="132" y="111" text-anchor="middle" class="tiny">LIGHT_ON / AUTO / VOCAL / RED...</text>
+  </g>
+
+  <g transform="translate(834 604)">
+    <rect class="module-soft" width="110" height="128"/>
+    <rect x="31" y="18" width="48" height="90" rx="8" fill="#102f52" stroke="#9fe4ff" stroke-width="3"/>
+    <circle cx="55" cy="98" r="4" fill="#8fd1ff"/>
+    <text x="55" y="122" text-anchor="middle" class="small">手机</text>
+  </g>
+
+  <g transform="translate(336 604)">
+    <rect class="module-soft" width="110" height="128"/>
+    <rect x="18" y="31" width="74" height="48" rx="5" fill="#12263f" stroke="#9fe4ff" stroke-width="3"/>
+    <path d="M35 95h40M47 79l-8 16M63 79l8 16" stroke="#9fe4ff" stroke-width="3"/>
+    <text x="55" y="122" text-anchor="middle" class="small">电脑</text>
+  </g>
+
+  <!-- Software function blocks -->
+  <g transform="translate(402 88)">
+    <rect class="module-soft" width="148" height="72"/>
+    <text x="74" y="28" text-anchor="middle" class="label">AUTO</text>
+    <text x="74" y="52" text-anchor="middle" class="tiny">光敏自动校准</text>
+    <text x="74" y="67" text-anchor="middle" class="tiny">对数亮度映射</text>
+  </g>
+
+  <g transform="translate(566 88)">
+    <rect class="module-soft" width="148" height="72"/>
+    <text x="74" y="28" text-anchor="middle" class="label">VOCAL</text>
+    <text x="74" y="52" text-anchor="middle" class="tiny">64点FFT</text>
+    <text x="74" y="67" text-anchor="middle" class="tiny">8段频谱律动</text>
+  </g>
+
+  <g transform="translate(730 88)">
+    <rect class="module-soft" width="148" height="72"/>
+    <text x="74" y="28" text-anchor="middle" class="label">Preferences</text>
+    <text x="74" y="52" text-anchor="middle" class="tiny">模式/颜色/亮度</text>
+    <text x="74" y="67" text-anchor="middle" class="tiny">校准与灵敏度</text>
+  </g>
+
+  <!-- Arrows -->
+  <path class="arrow" d="M306 214 C382 220 422 250 498 274"/>
+  <text x="384" y="222" class="pin">ADC / Log Mapping</text>
+
+  <path class="arrow" d="M308 398 C386 388 421 353 498 332"/>
+  <text x="365" y="377" class="pin">ADC / 4000Hz</text>
+
+  <path class="arrow-thin" d="M314 608 C384 590 427 492 516 418"/>
+  <text x="338" y="557" class="pin">Encoder</text>
+
+  <path class="arrow-thin" d="M970 608 C890 574 838 468 760 404"/>
+  <text x="858" y="548" class="pin">Buttons</text>
+
+  <path class="arrow" d="M782 280 C852 230 899 221 962 219"/>
+  <text x="842" y="226" class="pin">NeoPixel</text>
+
+  <path class="arrow" d="M782 338 C852 350 901 371 964 390"/>
+  <text x="842" y="357" class="pin">SPI</text>
+
+  <path class="arrow-thin" d="M690 430 C748 526 841 674 966 736"/>
+  <text x="804" y="606" class="pin">GPIO5</text>
+
+  <path class="arrow-thin" d="M742 430 C820 528 948 680 1092 736"/>
+  <text x="922" y="626" class="pin">GPIO15</text>
+
+  <path class="dash" d="M446 668 C468 668 486 668 508 668"/>
+  <text x="448" y="651" class="pin">USB Serial</text>
+
+  <path class="dash" d="M834 668 C816 668 792 668 772 668"/>
+  <text x="780" y="651" class="pin">Bluetooth</text>
+
+  <path class="arrow-thin" d="M640 160 V210"/>
+  <path class="arrow-thin" d="M476 160 C512 172 548 190 578 210"/>
+  <path class="arrow-thin" d="M804 160 C770 174 735 192 702 210"/>
+
+  <!-- Bottom notes -->
+  <g transform="translate(80 790)">
+    <text class="small">主要程序模块：processSerialCommands() / processBluetoothCommands() / handleMenuLogic() / updateAmbientLight() / runMicrophoneFFT() / drawVocalMatrix()</text>
+  </g>
+</svg>

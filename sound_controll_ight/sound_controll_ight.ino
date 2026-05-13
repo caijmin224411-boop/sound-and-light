@@ -4,6 +4,8 @@
 #include <SPI.h>
 #include <Adafruit_NeoPixel.h>
 #include <arduinoFFT.h>
+#include <Preferences.h>
+#include <BluetoothSerial.h>
 #include <math.h>
 
 // TFT 引脚定义
@@ -46,6 +48,8 @@
 
 Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_SDA, TFT_SCL, TFT_RST);
 Adafruit_NeoPixel strip(LED_COUNT, LED_PIN, NEO_GRB + NEO_KHZ800);
+Preferences prefs;
+BluetoothSerial SerialBT;
 double vReal[MIC_SAMPLE_COUNT];
 double vImag[MIC_SAMPLE_COUNT];
 ArduinoFFT<double> FFT = ArduinoFFT<double>(vReal, vImag, MIC_SAMPLE_COUNT, MIC_SAMPLING_FREQUENCY);
@@ -55,7 +59,9 @@ const uint8_t spectrumBandStarts[VOCAL_BAND_COUNT] = {1, 2, 3, 5, 7, 10, 15, 22}
 const uint8_t spectrumBandEnds[VOCAL_BAND_COUNT]   = {1, 2, 4, 6, 9, 14, 21, 31};
 const float spectrumBandGains[VOCAL_BAND_COUNT] = {1.15f, 1.20f, 1.30f, 1.45f, 1.65f, 1.90f, 2.25f, 2.70f};
 const double spectrumBandNoiseFloor = 18.0;
-const double spectrumHeightScale = 90.0;
+const double spectrumHeightScales[] = {120.0, 90.0, 60.0};
+const char* sensitivityNames[] = {"LOW", "MID", "HIGH"};
+int vocalSensitivityIndex = 1;
 
 int breathBrightness = 0;
 int breathDirection = 1;
@@ -73,6 +79,7 @@ const char* modes[] = {"SWITCH", "AI", "VOCAL"};
 const int modeCount = 3;
 int selectedMode = 0;
 bool inMenu = true;
+bool powerOn = true;
 
 enum AICommand {
   AI_CMD_NONE,
@@ -100,6 +107,14 @@ int lastKey1State = HIGH;
 int lastKey2State = HIGH;
 int lastKey3State = HIGH;
 unsigned long lastKeyTime = 0;
+bool key1LongHandled = false;
+bool key2LongHandled = false;
+bool key3LongHandled = false;
+unsigned long key1PressStart = 0;
+unsigned long key2PressStart = 0;
+unsigned long key3PressStart = 0;
+const unsigned long KEY_DEBOUNCE_MS = 45;
+const unsigned long KEY_LONG_PRESS_MS = 1500;
 
 // 灯光控制变量
 const char* colorNames[] = {"RED", "GREEN", "BLUE", "WHITE"};
@@ -119,6 +134,10 @@ int lightRaw = 0;
 uint32_t lightVoltage = 0;
 float lightFiltered = 0.0f;
 unsigned long lastLightUpdate = 0;
+int lightCalMin = 400;
+int lightCalMax = 1400;
+unsigned long lastSettingsSave = 0;
+bool settingsDirty = false;
 
 // 拾音相关变量
 uint8_t vocalColumns[MATRIX_WIDTH] = {0};
@@ -143,13 +162,18 @@ int lastSoundLevelShown = -1;
 int lastLowBandShown = -1;
 int lastHighBandShown = -1;
 int lastLightFilteredShown = -1;
+int lastSensitivityShown = -1;
 char serialCommandBuffer[64] = {0};
 uint8_t serialCommandLength = 0;
+char bluetoothCommandBuffer[64] = {0};
+uint8_t bluetoothCommandLength = 0;
 char lastAIMessage[32] = "WAIT CMD";
 unsigned long lastAIMessageTime = 0;
 
 void setup() {
   Serial.begin(115200);
+  SerialBT.begin("SmartLight-ESP32");
+  loadSettings();
 
   pinMode(VocalLED, OUTPUT);
   analogWrite(VocalLED, 255);
@@ -185,14 +209,20 @@ void setup() {
 
   Serial.println("Smart Light System started");
   Serial.println("Mic spectrum log -> USB Serial");
+  Serial.println("Bluetooth command name: SmartLight-ESP32");
 }
 
 void loop() {
+  processSerialCommands();
+  processBluetoothCommands();
+  handleKey();
+  flushSettings(false);
+  if (!powerOn) {
+    return;
+  }
   Encoder();
   updateAmbientLight(false);
-  processSerialCommands();
   handleMenuLogic();
-  handleKey();
   updateLight();
 }
 
@@ -226,6 +256,45 @@ void resetModeDrawState() {
   lastLowBandShown = -1;
   lastHighBandShown = -1;
   lastLightFilteredShown = -1;
+  lastSensitivityShown = -1;
+}
+
+void markSettingsDirty() {
+  settingsDirty = true;
+}
+
+void loadSettings() {
+  prefs.begin("soundlight", false);
+  brightnessIndex = constrain(prefs.getInt("bright", brightnessIndex), 0, 2);
+  colorIndex = constrain(prefs.getInt("color", colorIndex), 0, 3);
+  selectedMode = constrain(prefs.getInt("mode", selectedMode), 0, modeCount - 1);
+  selectedSwitchMode = constrain(prefs.getInt("swmode", selectedSwitchMode), 0, switchModeCount - 1);
+  vocalSensitivityIndex = constrain(prefs.getInt("sens", vocalSensitivityIndex), 0, 2);
+  lightCalMin = constrain(prefs.getInt("lmin", lightCalMin), 0, ADC_MAX_VALUE);
+  lightCalMax = constrain(prefs.getInt("lmax", lightCalMax), 0, ADC_MAX_VALUE);
+  if (lightCalMax - lightCalMin < 120) {
+    lightCalMin = 400;
+    lightCalMax = 1400;
+  }
+}
+
+void flushSettings(bool force) {
+  if (!settingsDirty) {
+    return;
+  }
+  if (!force && millis() - lastSettingsSave < 1200) {
+    return;
+  }
+
+  prefs.putInt("bright", brightnessIndex);
+  prefs.putInt("color", colorIndex);
+  prefs.putInt("mode", selectedMode);
+  prefs.putInt("swmode", selectedSwitchMode);
+  prefs.putInt("sens", vocalSensitivityIndex);
+  prefs.putInt("lmin", lightCalMin);
+  prefs.putInt("lmax", lightCalMax);
+  settingsDirty = false;
+  lastSettingsSave = millis();
 }
 
 void handleMenuLogic() {
@@ -308,76 +377,220 @@ void handleMenuLogic() {
   }
 }
 
-void handleKey() {
-  int currentKey1 = digitalRead(KEY1_PIN);
-  if (lastKey1State == HIGH && currentKey1 == LOW) {
-    if (millis() - lastKeyTime > 200) {
-      buzzerBeep();
+void enterPowerOff() {
+  flushSettings(true);
+  powerOn = false;
+  inMenu = true;
+  inSwitchMenu = false;
+  Num = selectedMode;
+  resetModeDrawState();
+  analogWrite(VocalLED, 255);
+  breathBrightness = 0;
+  strip.clear();
+  strip.show();
+  tft.fillScreen(ST7735_BLACK);
+  drawModeHeader("OFF", ST7735_RED);
+  tft.setTextColor(ST7735_WHITE);
+  tft.setTextSize(1);
+  tft.setCursor(18, 58);
+  tft.print("Hold K1 to wake");
+  needUpdate = true;
+  Serial.println("Power off");
+}
 
-      if (inMenu) {
-        inMenu = false;
-        resetModeDrawState();
-        if (selectedMode == 0) {
-          inSwitchMenu = true;
-          Num = selectedSwitchMode;
-        } else {
-          Num = 0;
-        }
-        needUpdate = true;
-        Serial.print("Enter mode: ");
-        Serial.println(modes[selectedMode]);
-      } else if (inSwitchMenu) {
-        inSwitchMenu = false;
-        Num = 0;
-        needUpdate = true;
-        Serial.print("Enter SWITCH mode: ");
-        Serial.println(switchModes[selectedSwitchMode]);
-      } else {
-        inMenu = true;
-        inSwitchMenu = false;
-        Num = selectedMode;
-        needUpdate = true;
-        resetModeDrawState();
-        analogWrite(VocalLED, 255);
-        breathBrightness = 0;
-        applyStaticColor();
-        Serial.println("Back to menu");
-      }
-      lastKeyTime = millis();
+void wakePowerOn() {
+  powerOn = true;
+  inMenu = true;
+  inSwitchMenu = false;
+  Num = selectedMode;
+  resetModeDrawState();
+  updateAmbientLight(true);
+  applyStaticColor();
+  drawMenu();
+  needUpdate = false;
+  Serial.println("Power on");
+}
+
+void handleKey1Short() {
+  if (inMenu) {
+    inMenu = false;
+    resetModeDrawState();
+    if (selectedMode == 0) {
+      inSwitchMenu = true;
+      Num = selectedSwitchMode;
+    } else {
+      Num = 0;
+    }
+    needUpdate = true;
+    Serial.print("Enter mode: ");
+    Serial.println(modes[selectedMode]);
+  } else if (inSwitchMenu) {
+    inSwitchMenu = false;
+    Num = 0;
+    needUpdate = true;
+    Serial.print("Enter SWITCH mode: ");
+    Serial.println(switchModes[selectedSwitchMode]);
+  } else {
+    inMenu = true;
+    inSwitchMenu = false;
+    Num = selectedMode;
+    needUpdate = true;
+    resetModeDrawState();
+    analogWrite(VocalLED, 255);
+    breathBrightness = 0;
+    applyStaticColor();
+    Serial.println("Back to menu");
+  }
+}
+
+void handleKey2Short() {
+  if (!inMenu && !inSwitchMenu && selectedMode == 0 && selectedSwitchMode == 0) {
+    brightnessIndex = (brightnessIndex + 1) % 3;
+    applyStaticColor();
+    needUpdate = true;
+    markSettingsDirty();
+    Serial.print("Brightness: ");
+    Serial.println(brightnessLevels[brightnessIndex]);
+  }
+}
+
+void toggleManualAutoMode() {
+  selectedMode = 0;
+  selectedSwitchMode = (selectedSwitchMode + 1) % switchModeCount;
+  inMenu = false;
+  inSwitchMenu = false;
+  Num = 0;
+  resetModeDrawState();
+  if (selectedSwitchMode == 0) {
+    applyStaticColor();
+  }
+  markSettingsDirty();
+  needUpdate = true;
+  Serial.print("Quick SWITCH mode: ");
+  Serial.println(switchModes[selectedSwitchMode]);
+}
+
+void handleKey3Short() {
+  if (!inMenu && !inSwitchMenu && selectedMode == 2) {
+    vocalSensitivityIndex = (vocalSensitivityIndex + 1) % 3;
+    resetModeDrawState();
+    needUpdate = true;
+    markSettingsDirty();
+    Serial.print("Vocal sensitivity: ");
+    Serial.println(sensitivityNames[vocalSensitivityIndex]);
+    return;
+  }
+
+  if (!inMenu && !inSwitchMenu && selectedMode == 0) {
+    colorIndex = (colorIndex + 1) % 4;
+    applyStaticColor();
+    needUpdate = true;
+    markSettingsDirty();
+    Serial.print("Color changed to index: ");
+    Serial.println(colorIndex);
+  }
+}
+
+void resetLightCalibration() {
+  int center = constrain((int)lightFiltered, 0, ADC_MAX_VALUE);
+  lightCalMin = max(0, center - 120);
+  lightCalMax = min(ADC_MAX_VALUE, center + 120);
+  markSettingsDirty();
+  resetModeDrawState();
+  needUpdate = true;
+  Serial.print("Light calibration reset around ADC: ");
+  Serial.println(center);
+}
+
+void handleEffectShortcut() {
+  if (selectedMode == 2 && !inMenu && !inSwitchMenu) {
+    selectedMode = 1;
+  } else {
+    selectedMode = 2;
+  }
+  inMenu = false;
+  inSwitchMenu = false;
+  Num = 0;
+  resetModeDrawState();
+  markSettingsDirty();
+  needUpdate = true;
+  Serial.print("Quick mode: ");
+  Serial.println(modes[selectedMode]);
+}
+
+void handleKey() {
+  unsigned long now = millis();
+  int currentKey1 = digitalRead(KEY1_PIN);
+  int currentKey2 = digitalRead(KEY2_PIN);
+  int currentKey3 = digitalRead(KEY3_PIN);
+
+  if (lastKey1State == HIGH && currentKey1 == LOW) {
+    key1PressStart = now;
+    key1LongHandled = false;
+  }
+  if (currentKey1 == LOW && !key1LongHandled && now - key1PressStart >= KEY_LONG_PRESS_MS) {
+    buzzerBeep();
+    if (powerOn) {
+      enterPowerOff();
+    } else {
+      wakePowerOn();
+    }
+    key1LongHandled = true;
+    lastKeyTime = now;
+  }
+  if (lastKey1State == LOW && currentKey1 == HIGH) {
+    if (!key1LongHandled && powerOn && now - key1PressStart >= KEY_DEBOUNCE_MS) {
+      buzzerBeep();
+      handleKey1Short();
+      lastKeyTime = now;
     }
   }
   lastKey1State = currentKey1;
 
-  int currentKey2 = digitalRead(KEY2_PIN);
+  if (!powerOn) {
+    lastKey2State = currentKey2;
+    lastKey3State = currentKey3;
+    return;
+  }
+
   if (lastKey2State == HIGH && currentKey2 == LOW) {
-    if (millis() - lastKeyTime > 200) {
-      if (!inMenu && !inSwitchMenu && selectedMode == 0 && selectedSwitchMode == 0) {
-        buzzerBeep();
-        brightnessIndex = (brightnessIndex + 1) % 3;
-        applyStaticColor();
-        needUpdate = true;
-        Serial.print("Brightness: ");
-        Serial.println(brightnessLevels[brightnessIndex]);
-      }
-      lastKeyTime = millis();
+    key2PressStart = now;
+    key2LongHandled = false;
+  }
+  if (currentKey2 == LOW && !key2LongHandled && now - key2PressStart >= KEY_LONG_PRESS_MS) {
+    buzzerBeep();
+    if (!inMenu && !inSwitchMenu && selectedMode == 0 && selectedSwitchMode == 1) {
+      resetLightCalibration();
+    } else {
+      toggleManualAutoMode();
+    }
+    key2LongHandled = true;
+    lastKeyTime = now;
+  }
+  if (lastKey2State == LOW && currentKey2 == HIGH) {
+    if (!key2LongHandled && now - key2PressStart >= KEY_DEBOUNCE_MS) {
+      buzzerBeep();
+      handleKey2Short();
+      lastKeyTime = now;
     }
   }
   lastKey2State = currentKey2;
 
-  int currentKey3 = digitalRead(KEY3_PIN);
   if (lastKey3State == HIGH && currentKey3 == LOW) {
-    if (millis() - lastKeyTime > 200) {
-      if (!inMenu && !inSwitchMenu && (selectedMode == 0 || selectedMode == 2)) {
-        buzzerBeep();
-        colorIndex = (colorIndex + 1) % 4;
-        if (selectedMode != 2) {
-          applyStaticColor();
-        }
-        needUpdate = true;
-        Serial.print("Color changed to index: ");
-        Serial.println(colorIndex);
-      }
-      lastKeyTime = millis();
+    key3PressStart = now;
+    key3LongHandled = false;
+  }
+  if (currentKey3 == LOW && !key3LongHandled && now - key3PressStart >= KEY_LONG_PRESS_MS) {
+    buzzerBeep();
+    handleEffectShortcut();
+    key3LongHandled = true;
+    lastKeyTime = now;
+  }
+  if (lastKey3State == LOW && currentKey3 == HIGH) {
+    if (!key3LongHandled && now - key3PressStart >= KEY_DEBOUNCE_MS) {
+      buzzerBeep();
+      handleKey3Short();
+      lastKeyTime = now;
     }
   }
   lastKey3State = currentKey3;
@@ -465,12 +678,49 @@ void processSerialCommands() {
   }
 }
 
+void processBluetoothCommands() {
+  while (SerialBT.available() > 0) {
+    char ch = (char)SerialBT.read();
+
+    if (ch == '\r') {
+      continue;
+    }
+
+    if (ch == '\n') {
+      bluetoothCommandBuffer[bluetoothCommandLength] = '\0';
+      if (bluetoothCommandLength > 0) {
+        handleAICommand(bluetoothCommandBuffer);
+        SerialBT.print("OK:");
+        SerialBT.println(bluetoothCommandBuffer);
+      }
+      bluetoothCommandLength = 0;
+      bluetoothCommandBuffer[0] = '\0';
+      continue;
+    }
+
+    if (bluetoothCommandLength < sizeof(bluetoothCommandBuffer) - 1) {
+      bluetoothCommandBuffer[bluetoothCommandLength++] = ch;
+    }
+  }
+}
+
 void handleAIMode() {
   if (millis() - lastAIMessageTime > 5000 && strcmp(lastAIMessage, "WAIT CMD") != 0) {
     strncpy(lastAIMessage, "WAIT CMD", sizeof(lastAIMessage) - 1);
     lastAIMessage[sizeof(lastAIMessage) - 1] = '\0';
     needUpdate = true;
   }
+}
+
+void enterModeDirect(int mode, int switchMode) {
+  selectedMode = constrain(mode, 0, modeCount - 1);
+  selectedSwitchMode = constrain(switchMode, 0, switchModeCount - 1);
+  inMenu = false;
+  inSwitchMenu = false;
+  Num = 0;
+  resetModeDrawState();
+  markSettingsDirty();
+  needUpdate = true;
 }
 
 AICommand parseAICommand(const char* cmd) {
@@ -507,70 +757,71 @@ void handleAICommand(const char* rawCmd) {
   }
 
   AICommand parsed = parseAICommand(cmd);
+  if (!powerOn && parsed != AI_CMD_LIGHT_ON) {
+    Serial.print("AI CMD ignored while off: ");
+    Serial.println(cmd);
+    return;
+  }
+
   switch (parsed) {
     case AI_CMD_LIGHT_ON:
       brightnessIndex = 1;
-      selectedMode = 0;
-      selectedSwitchMode = 0;
-      inMenu = false;
-      inSwitchMenu = false;
+      wakePowerOn();
+      enterModeDirect(0, 0);
       applyStaticColor();
       setAIMessage("LIGHT ON");
       break;
     case AI_CMD_LIGHT_OFF:
-      strip.clear();
-      strip.show();
+      enterPowerOff();
       setAIMessage("LIGHT OFF");
       break;
     case AI_CMD_MODE_MANU:
-      selectedMode = 0;
-      selectedSwitchMode = 0;
-      inMenu = false;
-      inSwitchMenu = false;
+      enterModeDirect(0, 0);
       applyStaticColor();
       setAIMessage("MODE MANU");
       break;
     case AI_CMD_MODE_AUTO:
-      selectedMode = 0;
-      selectedSwitchMode = 1;
-      inMenu = false;
-      inSwitchMenu = false;
+      enterModeDirect(0, 1);
       setAIMessage("MODE AUTO");
       break;
     case AI_CMD_MODE_VOCAL:
-      selectedMode = 2;
-      inMenu = false;
-      inSwitchMenu = false;
+      enterModeDirect(2, selectedSwitchMode);
       setAIMessage("MODE VOCAL");
       break;
     case AI_CMD_COLOR_RED:
       colorIndex = 0;
       applyStaticColor();
+      markSettingsDirty();
       setAIMessage("COLOR RED");
       break;
     case AI_CMD_COLOR_GREEN:
       colorIndex = 1;
       applyStaticColor();
+      markSettingsDirty();
       setAIMessage("COLOR GREEN");
       break;
     case AI_CMD_COLOR_BLUE:
       colorIndex = 2;
       applyStaticColor();
+      markSettingsDirty();
       setAIMessage("COLOR BLUE");
       break;
     case AI_CMD_COLOR_WHITE:
       colorIndex = 3;
       applyStaticColor();
+      markSettingsDirty();
       setAIMessage("COLOR WHITE");
       break;
     case AI_CMD_BRIGHT_UP:
       brightnessIndex = min(brightnessIndex + 1, 2);
       applyStaticColor();
+      markSettingsDirty();
       setAIMessage("BRIGHT UP");
       break;
     case AI_CMD_BRIGHT_DOWN:
       brightnessIndex = max(brightnessIndex - 1, 0);
       applyStaticColor();
+      markSettingsDirty();
       setAIMessage("BRIGHT DOWN");
       break;
     case AI_CMD_NONE:
@@ -581,21 +832,55 @@ void handleAICommand(const char* rawCmd) {
 
   Serial.print("AI CMD: ");
   Serial.println(cmd);
+  flushSettings(true);
+}
+
+void learnLightCalibration() {
+  int val = constrain((int)lightFiltered, 0, ADC_MAX_VALUE);
+  bool changed = false;
+
+  if (val < lightCalMin) {
+    lightCalMin = val;
+    changed = true;
+  }
+  if (val > lightCalMax) {
+    lightCalMax = val;
+    changed = true;
+  }
+  if (lightCalMax - lightCalMin < 120) {
+    lightCalMin = max(0, val - 60);
+    lightCalMax = min(ADC_MAX_VALUE, val + 60);
+    changed = true;
+  }
+
+  if (changed) {
+    markSettingsDirty();
+  }
 }
 
 int getAmbientBrightness() {
   int val = (int)lightFiltered;
-  if (val <= 400) return 20;
-  if (val >= 1400) return 240;
+  int minVal = lightCalMin;
+  int maxVal = lightCalMax;
+  if (maxVal - minVal < 120) {
+    minVal = 400;
+    maxVal = 1400;
+  }
 
-  float logRange = log(1400.0f) - log(400.0f);
-  float logDiff = log((float)val) - log(400.0f);
+  if (val <= minVal) return 20;
+  if (val >= maxVal) return 240;
+
+  float logMin = log((float)max(1, minVal));
+  float logMax = log((float)max(minVal + 1, maxVal));
+  float logRange = logMax - logMin;
+  float logDiff = log((float)max(1, val)) - logMin;
   float ratio = logDiff / logRange;
   float brightness = 20.0f + (220.0f * ratio);
   return constrain((int)brightness, 20, 240);
 }
 
 void handleAutoMode() {
+  learnLightCalibration();
   int ambientBrightness = getAmbientBrightness();
   appliedBrightness = ambientBrightness;
   applyStaticColor();
@@ -710,7 +995,7 @@ void runMicrophoneFFT() {
     bandEnergy = max(0.0, bandEnergy - spectrumBandNoiseFloor);
     bandEnergy *= spectrumBandGains[band];
 
-    int height = constrain((int)round(bandEnergy / spectrumHeightScale), 0, MATRIX_HEIGHT);
+    int height = constrain((int)round(bandEnergy / spectrumHeightScales[vocalSensitivityIndex]), 0, MATRIX_HEIGHT);
 
     if (vocalVolume[band] < height) {
       vocalVolume[band] = height;
@@ -790,85 +1075,55 @@ void setAllColor(uint32_t color, bool pushNow) {
 
 void drawMenu() {
   tft.fillScreen(ST7735_BLACK);
-  tft.setTextColor(ST7735_YELLOW);
-  tft.setTextSize(2);
+  drawTopBar("MODE", ST7735_YELLOW);
+  drawFooter("K1 OK  ENC Select");
 
-  int16_t x1, y1;
-  uint16_t w, h;
-  tft.getTextBounds("MODE", 0, 0, &x1, &y1, &w, &h);
-  int x = (tft.width() - w) / 2;
-  tft.setCursor(x, 5);
-  tft.print("MODE");
-
-  int startY = 30;
+  int startY = 32;
   int lineHeight = 20;
 
   for (int i = 0; i < modeCount; i++) {
     int y = startY + i * lineHeight;
-
-    if (i == selectedMode) {
-      tft.setTextColor(ST7735_GREEN);
-      tft.setCursor(5, y);
-      tft.print("*");
-    }
-
-    tft.setTextColor(i == selectedMode ? ST7735_GREEN : ST7735_WHITE);
-    tft.setCursor(20, y);
+    tft.fillRect(10, y - 3, 140, 17, i == selectedMode ? ST7735_BLUE : ST7735_BLACK);
+    tft.setTextColor(i == selectedMode ? ST7735_WHITE : ST7735_CYAN);
+    tft.setTextSize(2);
+    tft.setCursor(18, y);
     tft.print(modes[i]);
   }
 }
 
 void drawSwitchMenu() {
   tft.fillScreen(ST7735_BLACK);
-  tft.setTextColor(ST7735_CYAN);
-  tft.setTextSize(2);
-
-  int16_t x1, y1;
-  uint16_t w, h;
-  tft.getTextBounds("SWITCH", 0, 0, &x1, &y1, &w, &h);
-  int x = (tft.width() - w) / 2;
-  tft.setCursor(x, 5);
-  tft.print("SWITCH");
+  drawTopBar("SWITCH", ST7735_CYAN);
+  drawFooter("K1 OK  ENC Select");
 
   int startY = 35;
-  int lineHeight = 20;
+  int lineHeight = 24;
 
   for (int i = 0; i < switchModeCount; i++) {
     int y = startY + i * lineHeight;
-
-    if (i == selectedSwitchMode) {
-      tft.setTextColor(ST7735_GREEN);
-      tft.setCursor(5, y);
-      tft.print("*");
-    }
-
-    tft.setTextColor(i == selectedSwitchMode ? ST7735_GREEN : ST7735_WHITE);
+    tft.fillRect(10, y - 3, 140, 18, i == selectedSwitchMode ? ST7735_BLUE : ST7735_BLACK);
+    tft.setTextColor(i == selectedSwitchMode ? ST7735_WHITE : ST7735_CYAN);
+    tft.setTextSize(2);
     tft.setCursor(20, y);
     tft.print(switchModes[i]);
   }
-
-  tft.setTextColor(ST7735_WHITE);
-  tft.setTextSize(1);
-  tft.setCursor(5, 110);
-  tft.print("K1:Confirm");
 }
 
 void drawManuMode() {
   if (!manuModeInit) {
     tft.fillScreen(ST7735_BLACK);
-    drawModeHeader("MANU", ST7735_CYAN);
-
-    tft.setTextColor(ST7735_WHITE);
-    tft.setTextSize(2);
-    tft.setCursor(5, 35);
-    tft.print("Light:");
-    tft.setCursor(5, 60);
-    tft.print("Color:");
+    drawTopBar("MANU", ST7735_CYAN);
 
     tft.setTextColor(ST7735_WHITE);
     tft.setTextSize(1);
-    tft.setCursor(5, 100);
-    tft.print("K2:Bright K3:Color");
+    tft.setCursor(5, 35);
+    tft.print("Brightness");
+    tft.setCursor(5, 60);
+    tft.print("Color");
+    tft.setCursor(5, 84);
+    tft.print("Level");
+
+    drawFooter("K2 Bright  K3 Color");
 
     manuModeInit = true;
   }
@@ -877,35 +1132,41 @@ void drawManuMode() {
   sprintf(buf, "%3d", brightnessLevels[brightnessIndex]);
   tft.setTextColor(ST7735_YELLOW, ST7735_BLACK);
   tft.setTextSize(2);
-  tft.setCursor(75, 35);
+  tft.setCursor(92, 30);
   tft.print(buf);
 
   if (colorIndex != lastColorShown) {
     tft.setTextColor(getDisplayColor(colorIndex), ST7735_BLACK);
     tft.setTextSize(2);
-    tft.setCursor(75, 60);
+    tft.setCursor(92, 55);
+    tft.print("     ");
+    tft.setCursor(92, 55);
     tft.print(colorNames[colorIndex]);
   }
+
+  char levelBuf[5];
+  sprintf(levelBuf, "%d/3", brightnessIndex + 1);
+  tft.setTextColor(ST7735_GREEN, ST7735_BLACK);
+  tft.setTextSize(2);
+  tft.setCursor(92, 80);
+  tft.print(levelBuf);
 }
 
 void drawAutoMode() {
   if (!autoModeInit) {
     tft.fillScreen(ST7735_BLACK);
-    drawModeHeader("AUTO", ST7735_CYAN);
-
-    tft.setTextColor(ST7735_WHITE);
-    tft.setTextSize(2);
-    tft.setCursor(5, 35);
-    tft.print("Light:");
-    tft.setCursor(5, 60);
-    tft.print("Color:");
+    drawTopBar("AUTO", ST7735_CYAN);
 
     tft.setTextColor(ST7735_WHITE);
     tft.setTextSize(1);
-    tft.setCursor(5, 90);
-    tft.print("Light->LED direct");
-    tft.setCursor(5, 105);
-    tft.print("K3:Color");
+    tft.setCursor(5, 35);
+    tft.print("Brightness");
+    tft.setCursor(5, 60);
+    tft.print("Lux ADC");
+    tft.setCursor(5, 84);
+    tft.print("Range");
+
+    drawFooter("K2 Hold Cal  K3 Color");
 
     autoModeInit = true;
   }
@@ -914,69 +1175,79 @@ void drawAutoMode() {
   sprintf(buf, "%3d", appliedBrightness);
   tft.setTextColor(ST7735_YELLOW, ST7735_BLACK);
   tft.setTextSize(2);
-  tft.setCursor(75, 35);
+  tft.setCursor(92, 30);
   tft.print(buf);
 
-  if (colorIndex != lastColorShown) {
-    tft.setTextColor(getDisplayColor(colorIndex), ST7735_BLACK);
-    tft.setTextSize(2);
-    tft.setCursor(75, 60);
-    tft.print(colorNames[colorIndex]);
-  }
+  char lightBuf[6];
+  sprintf(lightBuf, "%4d", (int)lightFiltered);
+  tft.setTextColor(ST7735_GREEN, ST7735_BLACK);
+  tft.setCursor(92, 55);
+  tft.print(lightBuf);
+
+  char rangeBuf[12];
+  sprintf(rangeBuf, "%d-%d", lightCalMin, lightCalMax);
+  tft.setTextColor(ST7735_CYAN, ST7735_BLACK);
+  tft.setTextSize(1);
+  tft.fillRect(92, 84, 65, 10, ST7735_BLACK);
+  tft.setCursor(92, 84);
+  tft.print(rangeBuf);
 }
 
 void drawAIMode() {
   tft.fillScreen(ST7735_BLACK);
-  drawModeHeader("AI", ST7735_MAGENTA);
+  drawTopBar("AI", ST7735_MAGENTA);
 
   tft.setTextSize(1);
   tft.setTextColor(ST7735_WHITE);
-  tft.setCursor(5, 32);
-  tft.print("Serial command mode");
+  tft.setCursor(5, 34);
+  tft.print("USB / Bluetooth bridge");
 
   tft.setTextColor(ST7735_YELLOW);
-  tft.setCursor(5, 48);
+  tft.setCursor(5, 52);
   tft.print("Last:");
-  tft.setCursor(42, 48);
+  tft.fillRect(42, 52, 110, 10, ST7735_BLACK);
+  tft.setCursor(42, 52);
   tft.print(lastAIMessage);
 
   tft.setTextColor(ST7735_CYAN);
-  tft.setCursor(5, 66);
+  tft.setCursor(5, 74);
+  tft.print("MANU AUTO VOCAL");
+  tft.setCursor(5, 88);
   tft.print("RED GREEN BLUE WHITE");
-  tft.setCursor(5, 80);
-  tft.print("AUTO MANU VOCAL");
-  tft.setCursor(5, 94);
-  tft.print("BRIGHT_UP/DOWN");
+  tft.setCursor(5, 102);
+  tft.print("LIGHT ON/OFF");
 
-  tft.setTextColor(ST7735_WHITE);
-  tft.setCursor(10, tft.height() - 15);
-  tft.print("Send command + newline");
+  drawFooter("BT: SmartLight-ESP32");
 }
 
 void drawVocalMode() {
   if (!vocalModeInit) {
     tft.fillScreen(ST7735_BLACK);
-    drawModeHeader("VOCAL", ST7735_ORANGE);
+    drawTopBar("VOCAL", ST7735_ORANGE);
 
     tft.setTextColor(ST7735_WHITE);
     tft.setTextSize(1);
-    tft.setCursor(5, 32);
-    tft.print("8x8 sound matrix");
-    tft.setCursor(5, 46);
-    tft.print("K3:Color tint");
+    tft.setCursor(5, 31);
+    tft.print("8-band spectrum");
 
     tft.setTextSize(1);
     tft.setTextColor(ST7735_YELLOW);
-    tft.setCursor(5, 74);
+    tft.setCursor(5, 50);
     tft.print("Sound:");
 
     tft.setTextColor(ST7735_CYAN);
-    tft.setCursor(5, 88);
+    tft.setCursor(5, 66);
     tft.print("Low/Hi:");
 
     tft.setTextColor(ST7735_GREEN);
-    tft.setCursor(5, 102);
+    tft.setCursor(5, 82);
     tft.print("LuxADC:");
+
+    tft.setTextColor(ST7735_WHITE);
+    tft.setCursor(5, 98);
+    tft.print("Sens:");
+
+    drawFooter("K3 Sens  K3 Hold AI");
 
     vocalModeInit = true;
   }
@@ -985,7 +1256,9 @@ void drawVocalMode() {
   vocalScreenDrawn = true;
 }
 
-void drawModeHeader(const char* title, uint16_t color) {
+void drawTopBar(const char* title, uint16_t color) {
+  tft.fillRect(0, 0, tft.width(), 22, ST7735_BLACK);
+  tft.drawFastHLine(0, 23, tft.width(), color);
   tft.setTextColor(color);
   tft.setTextSize(2);
 
@@ -993,8 +1266,21 @@ void drawModeHeader(const char* title, uint16_t color) {
   uint16_t w, h;
   tft.getTextBounds(title, 0, 0, &x1, &y1, &w, &h);
   int x = (tft.width() - w) / 2;
-  tft.setCursor(x, 5);
+  tft.setCursor(x, 3);
   tft.print(title);
+}
+
+void drawModeHeader(const char* title, uint16_t color) {
+  drawTopBar(title, color);
+}
+
+void drawFooter(const char* text) {
+  tft.fillRect(0, 114, tft.width(), 14, ST7735_BLACK);
+  tft.drawFastHLine(0, 113, tft.width(), 0x39E7);
+  tft.setTextColor(ST7735_WHITE);
+  tft.setTextSize(1);
+  tft.setCursor(4, 117);
+  tft.print(text);
 }
 
 void drawVocalStats() {
@@ -1002,13 +1288,14 @@ void drawVocalStats() {
   int lowBandNow = vocalColumns[0];
   int highBandNow = vocalColumns[VOCAL_BAND_COUNT - 1];
   int lightNow = (int)lightFiltered;
+  int sensitivityNow = vocalSensitivityIndex;
 
   tft.setTextSize(1);
   if (soundNow != lastSoundLevelShown) {
     char buf[6];
     sprintf(buf, "%4d", soundNow);
     tft.setTextColor(ST7735_YELLOW, ST7735_BLACK);
-    tft.setCursor(55, 74);
+    tft.setCursor(55, 50);
     tft.print(buf);
     lastSoundLevelShown = soundNow;
   }
@@ -1017,7 +1304,7 @@ void drawVocalStats() {
     char buf[8];
     sprintf(buf, "%d/%d  ", lowBandNow, highBandNow);
     tft.setTextColor(ST7735_CYAN, ST7735_BLACK);
-    tft.setCursor(55, 88);
+    tft.setCursor(55, 66);
     tft.print(buf);
     lastLowBandShown = lowBandNow;
     lastHighBandShown = highBandNow;
@@ -1027,9 +1314,18 @@ void drawVocalStats() {
     char buf[6];
     sprintf(buf, "%4d", lightNow);
     tft.setTextColor(ST7735_GREEN, ST7735_BLACK);
-    tft.setCursor(55, 102);
+    tft.setCursor(55, 82);
     tft.print(buf);
     lastLightFilteredShown = lightNow;
+  }
+
+  if (sensitivityNow != lastSensitivityShown) {
+    tft.setTextColor(ST7735_WHITE, ST7735_BLACK);
+    tft.setCursor(55, 98);
+    tft.print("     ");
+    tft.setCursor(55, 98);
+    tft.print(sensitivityNames[sensitivityNow]);
+    lastSensitivityShown = sensitivityNow;
   }
 }
 
